@@ -44,7 +44,7 @@ def make_train_fn(model_key):
         aug = MATCHED_AUG if C.PROTOCOL["yolo_aug"] == "matched" else {}
         model.train(data=str(data), imgsz=ctx.imgsz, epochs=ctx.epochs, batch=ctx.batch, seed=ctx.seed,
                     deterministic=True, patience=max(ctx.epochs, 1), project=str(ctx.workdir), name="train",
-                    exist_ok=True, workers=2, plots=False, verbose=False, pretrained=not no_pre,
+                    exist_ok=True, workers=C.n_workers(), plots=False, verbose=False, pretrained=not no_pre,
                     device=0 if _cuda() else "cpu", amp=_cuda(), val=True, cache=False, **aug)
         save_dir = Path(model.trainer.save_dir)
         ckpt = save_dir / "weights" / ("best.pt" if ctx.ckpt == "best_val" else "last.pt")

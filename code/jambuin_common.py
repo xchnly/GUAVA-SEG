@@ -66,6 +66,7 @@ PROTOCOL = dict(
     aug_scale=(0.5, 1.5), # augmentasi model non-YOLO
     lat_warmup=20,
     lat_iters=100,
+    workers=None,         # None = otomatis dari jumlah CPU
 )
 
 FAMILY = {
@@ -133,6 +134,13 @@ def seed_everything(seed: int, deterministic=True):
         torch.backends.cudnn.benchmark = not deterministic
     except ImportError:
         pass
+
+
+def n_workers():
+    """Jumlah worker DataLoader: mengikuti jumlah CPU (Colab gratis 2, A100 Colab biasanya lebih banyak), maks 8."""
+    if PROTOCOL.get("workers"):
+        return int(PROTOCOL["workers"])
+    return max(2, min(8, (os.cpu_count() or 2) - 1))
 
 
 def now():
