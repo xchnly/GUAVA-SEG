@@ -23,6 +23,8 @@ Ditambah `00_persiapan_data.ipynb` (sekali di awal) dan `10_analisis_hasil.ipynb
 
 ## Cara pakai
 
+Tutorial langkah demi langkah: lihat [TUTORIAL.md](TUTORIAL.md).
+
 1. Unduh repo ini (Code → Download ZIP), ekstrak, lalu unggah seluruh folder ke Google Drive dengan nama
    `MyDrive/JambuIn_Benchmark`. Semua notebook, kode (`code/`), dan ndjson (`data/`) ada di folder yang sama.
 2. Buka `00_persiapan_data.ipynb` dari Drive dengan Colab, lalu jalankan semua sel (CPU cukup).
