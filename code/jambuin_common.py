@@ -120,6 +120,14 @@ def find_kaggle_data(base="/kaggle/input"):
     return None
 
 
+def _resolve_data_src():
+    if _p_zip().exists():
+        return _p_zip()
+    if platform() == "kaggle":
+        return find_kaggle_data()
+    return None
+
+
 def setup(root=None, local=None, runs=None, data_src=None):
     """Colab : setup('/content/drive/MyDrive/JambuIn_Benchmark')
     Kaggle: setup()  -> hasil di /kaggle/working/JambuIn_Benchmark, data dicari otomatis di /kaggle/input"""
@@ -135,14 +143,7 @@ def setup(root=None, local=None, runs=None, data_src=None):
     RUNS = Path(runs or f"{tmp}/jambuin_runs")
     for d in ["data", "results", "weights", "analysis", "logs"]:
         (ROOT / d).mkdir(parents=True, exist_ok=True)
-    if data_src:
-        DATA_SRC = Path(data_src)
-    elif _p_zip().exists():
-        DATA_SRC = _p_zip()
-    elif plat == "kaggle":
-        DATA_SRC = find_kaggle_data()
-    else:
-        DATA_SRC = None
+    DATA_SRC = Path(data_src) if data_src else _resolve_data_src()
     print(f"platform = {plat}\nROOT     = {ROOT}\nLOCAL    = {LOCAL}\nDATA_SRC = {DATA_SRC}")
     return ROOT
 
@@ -552,7 +553,9 @@ def load_splits():
 
 def sync_local_data(force=False):
     """Salin/ekstrak dataset (zip di Drive, atau Kaggle Dataset) ke disk lokal (jauh lebih cepat untuk training)."""
-    global _META, _SPLITS
+    global _META, _SPLITS, DATA_SRC
+    if DATA_SRC is None or not Path(DATA_SRC).exists():
+        DATA_SRC = _resolve_data_src()  # mis. zip baru dibuat prepare_data() setelah setup()
     src = DATA_SRC
     if src is None or not Path(src).exists():
         raise FileNotFoundError("Dataset (jambuin_data.zip) tidak ditemukan. Colab: jalankan notebook 00 dulu. "
