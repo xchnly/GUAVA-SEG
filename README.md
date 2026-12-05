@@ -23,7 +23,9 @@ Ditambah `00_persiapan_data.ipynb` (sekali di awal) dan `10_analisis_hasil.ipynb
 
 ## Cara pakai
 
-Tutorial langkah demi langkah: lihat [TUTORIAL.md](TUTORIAL.md) (Colab) dan [TUTORIAL_KAGGLE.md](TUTORIAL_KAGGLE.md) (Kaggle, folder `kaggle/`, memakai 2 GPU T4 sekaligus). Hasil kedua platform digabung otomatis di notebook 10.
+Tutorial langkah demi langkah: lihat [TUTORIAL.md](TUTORIAL.md) (Colab), [TUTORIAL_KAGGLE.md](TUTORIAL_KAGGLE.md) (Kaggle, folder `kaggle/`, memakai 2 GPU T4 sekaligus), dan [TUTORIAL_VAST.md](TUTORIAL_VAST.md) (GPU sewaan seperti Vast.ai, script `code/run_vast.py`, hasil dikirim langsung ke Google Drive lewat rclone). Hasil semua platform digabung di notebook 10.
+
+Checklist `Training_Plan_JambuIn.xlsx` bisa diunggah ke Google Sheets dan diperbarui otomatis dari folder `results/` di Drive dengan Apps Script `tools/sheet_autoupdate.gs` (cara pasang ada di bagian atas file itu).
 
 1. Unduh repo ini (Code → Download ZIP), ekstrak, lalu unggah seluruh folder ke Google Drive dengan nama
    `MyDrive/JambuIn_Benchmark`. Semua notebook, kode (`code/`), dan ndjson (`data/`) ada di folder yang sama.
