@@ -23,7 +23,7 @@ Ditambah `00_persiapan_data.ipynb` (sekali di awal) dan `10_analisis_hasil.ipynb
 
 ## Cara pakai
 
-Tutorial langkah demi langkah: lihat [TUTORIAL.md](TUTORIAL.md).
+Tutorial langkah demi langkah: lihat [TUTORIAL.md](TUTORIAL.md) (Colab) dan [TUTORIAL_KAGGLE.md](TUTORIAL_KAGGLE.md) (Kaggle, folder `kaggle/`, memakai 2 GPU T4 sekaligus). Hasil kedua platform digabung otomatis di notebook 10.
 
 1. Unduh repo ini (Code → Download ZIP), ekstrak, lalu unggah seluruh folder ke Google Drive dengan nama
    `MyDrive/JambuIn_Benchmark`. Semua notebook, kode (`code/`), dan ndjson (`data/`) ada di folder yang sama.

@@ -27,6 +27,7 @@ import random
 import re
 import shutil
 import socket
+import sys
 import time
 import traceback
 import zipfile
@@ -92,18 +93,57 @@ PAD_RGB = (124, 116, 104)  # warna rata-rata ImageNet (RGB) untuk padding
 # --------------------------------------------------------------------------
 # Path
 # --------------------------------------------------------------------------
-ROOT: Path = None
-LOCAL: Path = None
+ROOT: Path = None      # folder hasil (Colab: Google Drive; Kaggle: /kaggle/working/...)
+LOCAL: Path = None     # dataset hasil ekstrak di disk lokal (cepat)
+RUNS: Path = None      # folder kerja sementara per run
+DATA_SRC: Path = None  # sumber dataset: jambuin_data.zip atau folder hasil ekstraknya
 
 
-def setup(root, local="/content/jambuin_data"):
-    """root = folder di Google Drive, mis. /content/drive/MyDrive/JambuIn_Benchmark"""
-    global ROOT, LOCAL
+def platform():
+    if os.environ.get("KAGGLE_KERNEL_RUN_TYPE") or os.path.isdir("/kaggle/input"):
+        return "kaggle"
+    if os.environ.get("COLAB_RELEASE_TAG") or "google.colab" in sys.modules:
+        return "colab"
+    return "local"
+
+
+def find_kaggle_data(base="/kaggle/input"):
+    """Cari jambuin_data.zip, atau folder berisi splits.json + images/ (Kaggle mengekstrak zip saat unggah)."""
+    base = Path(base)
+    if not base.exists():
+        return None
+    for p in sorted(base.rglob("jambuin_data.zip")):
+        return p
+    for p in sorted(base.rglob("splits.json")):
+        if (p.parent / "images").is_dir() and (p.parent / "meta.json").exists():
+            return p.parent
+    return None
+
+
+def setup(root=None, local=None, runs=None, data_src=None):
+    """Colab : setup('/content/drive/MyDrive/JambuIn_Benchmark')
+    Kaggle: setup()  -> hasil di /kaggle/working/JambuIn_Benchmark, data dicari otomatis di /kaggle/input"""
+    global ROOT, LOCAL, RUNS, DATA_SRC
+    plat = platform()
+    if root is None:
+        if plat != "kaggle":
+            raise ValueError("root wajib diisi di luar Kaggle")
+        root = "/kaggle/working/JambuIn_Benchmark"
     ROOT = Path(root)
-    LOCAL = Path(local)
+    tmp = {"colab": "/content", "kaggle": "/tmp"}.get(plat, str(ROOT / "_tmp"))
+    LOCAL = Path(local or f"{tmp}/jambuin_data")
+    RUNS = Path(runs or f"{tmp}/jambuin_runs")
     for d in ["data", "results", "weights", "analysis", "logs"]:
         (ROOT / d).mkdir(parents=True, exist_ok=True)
-    print(f"ROOT  = {ROOT}\nLOCAL = {LOCAL}")
+    if data_src:
+        DATA_SRC = Path(data_src)
+    elif _p_zip().exists():
+        DATA_SRC = _p_zip()
+    elif plat == "kaggle":
+        DATA_SRC = find_kaggle_data()
+    else:
+        DATA_SRC = None
+    print(f"platform = {plat}\nROOT     = {ROOT}\nLOCAL    = {LOCAL}\nDATA_SRC = {DATA_SRC}")
     return ROOT
 
 
@@ -138,6 +178,8 @@ def seed_everything(seed: int, deterministic=True):
 
 def n_workers():
     """Jumlah worker DataLoader: mengikuti jumlah CPU (Colab gratis 2, A100 Colab biasanya lebih banyak), maks 8."""
+    if os.environ.get("JAMBUIN_WORKERS"):
+        return int(os.environ["JAMBUIN_WORKERS"])
     if PROTOCOL.get("workers"):
         return int(PROTOCOL["workers"])
     return max(2, min(8, (os.cpu_count() or 2) - 1))
@@ -509,25 +551,33 @@ def load_splits():
 
 
 def sync_local_data(force=False):
-    """Ekstrak dataset dari Drive ke disk lokal Colab (jauh lebih cepat untuk training)."""
+    """Salin/ekstrak dataset (zip di Drive, atau Kaggle Dataset) ke disk lokal (jauh lebih cepat untuk training)."""
     global _META, _SPLITS
+    src = DATA_SRC
+    if src is None or not Path(src).exists():
+        raise FileNotFoundError("Dataset (jambuin_data.zip) tidak ditemukan. Colab: jalankan notebook 00 dulu. "
+                                "Kaggle: tambahkan Kaggle Dataset berisi jambuin_data.zip lewat 'Add Input'.")
+    src = Path(src)
+    sig = f"{src}|{src.stat().st_size if src.is_file() else (src / 'splits.json').stat().st_size}|" \
+          f"{json.load(open(src / 'meta.json'))['created'] if src.is_dir() else int(src.stat().st_mtime)}"
     ok = LOCAL / ".ok"
-    if ok.exists() and not force:
-        z = json.load(open(LOCAL / "meta.json"))["created"]
-        d = json.load(open(_p_meta()))["created"]
-        if z == d:
-            print("Data lokal sudah ada:", LOCAL)
-            _META = _SPLITS = None
-            return LOCAL
-    if not _p_zip().exists():
-        raise FileNotFoundError(f"{_p_zip()} tidak ada. Jalankan notebook 00_persiapan_data dulu.")
+    _META = _SPLITS = None
+    if ok.exists() and ok.read_text() == sig and not force:
+        print("Data lokal sudah ada:", LOCAL)
+        return LOCAL
     if LOCAL.exists():
         shutil.rmtree(LOCAL)
     LOCAL.mkdir(parents=True)
     t = time.time()
-    with zipfile.ZipFile(_p_zip()) as z:
-        z.extractall(LOCAL)
-    ok.write_text(now())
+    if src.is_file():
+        with zipfile.ZipFile(src) as z:
+            z.extractall(LOCAL)
+    else:
+        for name in ["images", "labels", "masks"]:
+            shutil.copytree(src / name, LOCAL / name)
+        for name in ["meta.json", "splits.json"]:
+            shutil.copy(src / name, LOCAL / name)
+    ok.write_text(sig)
     _META = _SPLITS = None
     print(f"Data diekstrak ke {LOCAL} dalam {time.time() - t:.0f} s: {len(list((LOCAL / 'images').glob('*.jpg')))} gambar")
     return LOCAL
@@ -837,7 +887,7 @@ class RunContext:
         self.imgsz = PROTOCOL["imgsz"]
         self.ckpt = PROTOCOL["ckpt"]
         self.name = f"{model_key}_{ds}_s{seed}_f{fold}"
-        self.workdir = Path("/content/runs") / self.name
+        self.workdir = RUNS / self.name
         if self.workdir.exists():
             shutil.rmtree(self.workdir)
         self.workdir.mkdir(parents=True, exist_ok=True)
@@ -872,10 +922,30 @@ def _should_save_weights(policy, seed, fold):
         (policy == "seed10" and seed == SEEDS[0])
 
 
+def _acquire_lock(lock, lock_hours):
+    """Kunci atomik (O_EXCL). Kunci basi (> lock_hours) diambil alih."""
+    msg = f"{socket.gethostname()} pid{os.getpid()} {os.environ.get('CUDA_VISIBLE_DEVICES', '')} {now()}"
+    try:
+        fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, msg.encode())
+        os.close(fd)
+        return True
+    except FileExistsError:
+        try:
+            age = time.time() - lock.stat().st_mtime
+        except FileNotFoundError:
+            return _acquire_lock(lock, lock_hours)
+        if age < lock_hours * 3600:
+            return False
+        lock.write_text(msg)
+        return True
+
+
 def run_experiments(model_key, train_fn, datasets=None, seeds=None, folds=None, smoke=False,
-                    save_weights="seed10_fold0", lock_hours=12, stop_on_error=False):
+                    save_weights="seed10_fold0", lock_hours=12, stop_on_error=False, deadline=None):
     """Loop seed -> dataset -> fold. Run yang sudah punya JSON hasil dilewati (resume aman).
-    Beberapa sesi Colab boleh jalan bersamaan: run yang sedang dikerjakan sesi lain dikunci (.lock)."""
+    Beberapa sesi/GPU boleh jalan bersamaan pada folder yang sama: run yang sedang dikerjakan dikunci (.lock).
+    deadline: waktu (time.time()) setelah itu tidak memulai run baru (untuk batas 12 jam Kaggle)."""
     datasets = datasets or DATASETS
     seeds = seeds or SEEDS
     folds = FOLDS if folds is None else folds
@@ -889,11 +959,19 @@ def run_experiments(model_key, train_fn, datasets=None, seeds=None, folds=None, 
         if out.exists():
             continue
         out.parent.mkdir(parents=True, exist_ok=True)
+        if deadline is not None:
+            est = (time.time() - t_start) / n_new if n_new else 0
+            if time.time() + est > deadline:
+                print(f"   berhenti: batas waktu sesi tercapai (perkiraan {est / 60:.0f} mnt/run).")
+                break
         lock = out.with_suffix(".lock")
-        if lock.exists() and (time.time() - lock.stat().st_mtime) < lock_hours * 3600:
-            print(f"   lewati {out.parent.name}/{out.name}: sedang dikerjakan sesi lain ({lock.read_text().strip()})")
+        if not _acquire_lock(lock, lock_hours):
+            try:
+                who = lock.read_text().strip()
+            except Exception:
+                who = "?"
+            print(f"   lewati {model_key}/{out.parent.name}/{out.name}: sedang dikerjakan sesi lain ({who})")
             continue
-        lock.write_text(f"{socket.gethostname()} {now()}")
         try:
             seed_everything(seed)
             ctx = RunContext(model_key, ds, seed, fold, smoke)
@@ -936,7 +1014,7 @@ def run_experiments(model_key, train_fn, datasets=None, seeds=None, folds=None, 
             if lock.exists():
                 lock.unlink()
             _free_memory()
-            shutil.rmtree(Path("/content/runs") / f"{model_key}_{ds}_s{seed}_f{fold}", ignore_errors=True)
+            shutil.rmtree(RUNS / f"{model_key}_{ds}_s{seed}_f{fold}", ignore_errors=True)
     print(f"== {model_key}: selesai sesi ini, {n_new} run baru.")
 
 
@@ -1010,3 +1088,65 @@ def quick_summary(model_keys, smoke=False, metrics=("mIoU", "mIoU_fg", "mDice", 
     out = g.mean().round(4).astype(str) + " ± " + g.std().round(4).astype(str)
     out["runs"] = g.size()
     return out
+
+
+def get_train_fn(model_key):
+    """Fungsi training untuk model_key (dipakai worker.py / notebook Kaggle)."""
+    if model_key.startswith("yolo"):
+        import models_yolo as M
+    elif model_key in ("maskrcnn_r50", "mask2former_swint"):
+        import models_instance as M
+    else:
+        import models_semantic as M
+    return M.make_train_fn(model_key)
+
+
+_RES_RE = re.compile(r"((?:results|weights)/[^/]+/[^/]+/s\d+_f\d+\.(?:json|pt|pth))$")
+
+
+def import_results(src, overwrite=False):
+    """Gabungkan hasil dari platform lain ke ROOT. src boleh berupa folder (dicari rekursif) atau file .zip
+    hasil export_results(). Run yang sudah ada tidak ditimpa. Kembalikan jumlah file yang disalin."""
+    src = Path(src)
+    if not src.exists():
+        print(f"import_results: {src} tidak ada")
+        return 0
+    files = [src] if src.is_file() else sorted(p for p in src.rglob("*") if p.is_file())
+    n = 0
+    for f in files:
+        if f.suffix == ".zip":
+            try:
+                with zipfile.ZipFile(f) as z:
+                    for name in z.namelist():
+                        m = _RES_RE.search(name)
+                        if m and (overwrite or not (ROOT / m.group(1)).exists()):
+                            dst = ROOT / m.group(1)
+                            dst.parent.mkdir(parents=True, exist_ok=True)
+                            dst.write_bytes(z.read(name))
+                            n += 1
+            except zipfile.BadZipFile:
+                pass
+            continue
+        m = _RES_RE.search(f.as_posix())
+        if not m:
+            continue
+        dst = ROOT / m.group(1)
+        if dst.resolve() == f.resolve() or (dst.exists() and not overwrite):
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(f, dst)
+        n += 1
+    print(f"import_results({src}): {n} file baru disalin ke {ROOT}")
+    return n
+
+
+def export_results(dst_zip=None):
+    """Zip results/ + weights/ (untuk dipindah dari Kaggle ke Drive)."""
+    dst_zip = Path(dst_zip or ROOT.parent / f"hasil_{platform()}_{_dt.datetime.now():%Y%m%d_%H%M}.zip")
+    with zipfile.ZipFile(dst_zip, "w", zipfile.ZIP_DEFLATED) as z:
+        for sub in ["results", "weights"]:
+            for f in sorted((ROOT / sub).rglob("*")):
+                if f.is_file() and f.suffix in (".json", ".pt", ".pth"):
+                    z.write(f, f.relative_to(ROOT))
+    print(f"Hasil diekspor ke {dst_zip} ({dst_zip.stat().st_size / 1e6:.1f} MB)")
+    return dst_zip

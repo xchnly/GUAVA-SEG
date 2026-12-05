@@ -167,6 +167,14 @@ def prep_nb():
              "    over = img.copy(); over[m == 1] = (0, 200, 0); over[m == 2] = (230, 0, 0)\n"
              "    a.imshow((0.55 * img + 0.45 * over).astype(np.uint8)); a.set_title(i); a.axis('off')\n"
              "plt.tight_layout()"),
+        code("# (Opsional, untuk Kaggle) Buat paket unggahan Kaggle: folder code/ + jambuin_data.zip\n"
+             "import zipfile, pathlib\n"
+             "dst = pathlib.Path(ROOT) / 'kaggle_bundle.zip'\n"
+             "with zipfile.ZipFile(dst, 'w', zipfile.ZIP_STORED) as z:\n"
+             "    for f in sorted(pathlib.Path(ROOT, 'code').glob('*.py')):\n"
+             "        z.write(f, f'code/{f.name}')\n"
+             "    z.write(pathlib.Path(ROOT, 'data', 'jambuin_data.zip'), 'jambuin_data.zip')\n"
+             "print(dst, round(dst.stat().st_size / 1e6, 1), 'MB  -> unduh lalu unggah sebagai Kaggle Dataset (lihat TUTORIAL_KAGGLE.md)')"),
         md("Selesai. Lanjutkan ke notebook `01` sampai `09` dalam urutan apa pun (boleh paralel di beberapa sesi), "
            "lalu `10_analisis_hasil.ipynb`.\n\n"
            "**Jangan menjalankan ulang `prepare_data` setelah training dimulai**: split yang sama harus dipakai semua "
@@ -186,6 +194,8 @@ def analysis_nb():
         code(MOUNT.replace("!nvidia-smi --query-gpu=name,memory.total --format=csv", "")),
         code("import importlib, pandas as pd, jambuin_common as C, analysis as A\n"
              "importlib.reload(C); importlib.reload(A)\nC.setup(ROOT)\n"
+             "# Gabungkan hasil dari Kaggle/akun lain: taruh file hasil_kaggle_*.zip di folder hasil_kaggle/ di Drive\n"
+             "C.import_results(f'{ROOT}/hasil_kaggle')\n"
              "pd.set_option('display.max_columns', 50); pd.set_option('display.width', 250)\n"
              "df = C.load_results()\nprint(df.shape)\ndisplay(C.progress())"),
         md("## 1. Akurasi (latih dan uji pada dataset yang sama)\nRata-rata ± sd dari semua seed x fold. "
@@ -223,9 +233,103 @@ def analysis_nb():
     nbf.write(nb, OUT / "10_analisis_hasil.ipynb")
 
 
+K_FIND = """# 1) Temukan kode dan data dari Kaggle Dataset (Add Input). GPU: Settings -> Accelerator -> GPU T4 x2.
+import glob, os, sys, time
+T0 = time.time()
+cands = sorted(glob.glob('/kaggle/input/**/code/jambuin_common.py', recursive=True))
+assert cands, 'Folder code/ tidak ditemukan. Tambahkan Kaggle Dataset hasil kaggle_bundle.zip lewat "Add Input".'
+CODE = os.path.dirname(cands[0])
+sys.path.insert(0, CODE)
+print('CODE =', CODE)
+!nvidia-smi --query-gpu=index,name,memory.total --format=csv"""
+
+K_PIP = """# 2) Pustaka (Settings -> Internet harus ON)
+!pip -q install -U ultralytics segmentation-models-pytorch pycocotools"""
+
+K_SETUP = """# 3) Siapkan folder hasil, gabungkan hasil sebelumnya (bila ada di Input), ekstrak dataset
+import importlib, jambuin_common as C
+C.setup()                          # hasil -> /kaggle/working/JambuIn_Benchmark (tersimpan sebagai Output)
+C.import_results('/kaggle/input')  # output versi sebelumnya / hasil Colab yang ditambahkan sebagai Input
+C.sync_local_data()
+display(C.progress())"""
+
+K_CONFIG = """# 4) Konfigurasi. Protokol (640, 100 epoch, batch 8, split) sama persis dengan notebook Colab.
+MODELS   = {models}
+DATASETS = ['primer', 'sekunder', 'gabungan']
+SEEDS    = [10, 20, 30, 40, 50]
+FOLDS    = [0, 1, 2, 3, 4]
+SAVE_WEIGHTS  = 'seed10_fold0'
+SMOKE_TEST    = False   # True = uji 1 epoch
+TIME_BUDGET_H = 11.0    # Kaggle memutus sesi pada 12 jam; tidak memulai run baru setelah batas ini"""
+
+K_RUN = """# 5) Jalankan 1 proses per GPU (T4 x2 = 2 run paralel). Log lengkap: JambuIn_Benchmark/logs/worker_gpu*.log
+import json, subprocess, torch
+n_gpu = max(1, torch.cuda.device_count())
+cfg = dict(root=str(C.ROOT), local=str(C.LOCAL), runs=str(C.RUNS), data_src=str(C.DATA_SRC), models=MODELS,
+           datasets=['gabungan'] if SMOKE_TEST else DATASETS, seeds=[10] if SMOKE_TEST else SEEDS,
+           folds=[0] if SMOKE_TEST else FOLDS, smoke=SMOKE_TEST, save_weights=SAVE_WEIGHTS,
+           deadline=T0 + TIME_BUDGET_H * 3600, yolo_aug=C.PROTOCOL['yolo_aug'])
+cfg_path = '/kaggle/working/jambuin_job.json'
+json.dump(cfg, open(cfg_path, 'w'))
+procs, logs = [], []
+for g in range(n_gpu):
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(g), PYTHONUNBUFFERED='1',
+               JAMBUIN_WORKERS=str(max(1, (os.cpu_count() or 2) // n_gpu)))
+    lp = f'{C.ROOT}/logs/worker_gpu{g}.log'
+    logs.append(lp)
+    procs.append(subprocess.Popen([sys.executable, f'{CODE}/worker.py', '--config', cfg_path], env=env,
+                                  stdout=open(lp, 'a'), stderr=subprocess.STDOUT))
+    print(f'GPU {g}: worker dimulai (log {lp})')
+    time.sleep(45)  # jeda agar kedua worker tidak berebut run pertama
+
+KEYS = (' OK ', '== ', 'Traceback', 'Error', 'berhenti', 'worker GPU', 'epoch ', 'lewati')
+pos = [0] * len(logs)
+while True:
+    alive = any(p.poll() is None for p in procs)
+    for g, lp in enumerate(logs):
+        with open(lp, errors='ignore') as f:
+            f.seek(pos[g]); new = f.read(); pos[g] = f.tell()
+        for line in new.splitlines():
+            if any(k in line for k in KEYS):
+                print(f'[gpu{g}] {line.strip()[:220]}')
+    if not alive:
+        break
+    time.sleep(90)
+print('kode keluar:', [p.returncode for p in procs])"""
+
+K_END = """# 6) Ringkasan + ekspor hasil (unduh zip ini dari tab Output, lalu taruh di Drive/JambuIn_Benchmark/hasil_kaggle/)
+display(C.progress(MODELS))
+display(C.quick_summary(MODELS))
+C.export_results()
+import shutil; shutil.rmtree(str(C.LOCAL), ignore_errors=True)"""
+
+
+def kaggle_nb(fname, title, family, models, est):
+    nb = nbf.v4.new_notebook()
+    nb.cells = [
+        md(f"# Kaggle · {title}\n\n**Model key:** {', '.join(f'`{m}`' for m in models)} · estimasi {est} menit/run di T4\n\n"
+           "Versi Kaggle dari notebook Colab dengan protokol, split, dan kode yang **identik**. Perbedaannya:\n"
+           "- Data dan kode diambil dari Kaggle Dataset (`kaggle_bundle.zip` dari notebook 00), bukan Google Drive.\n"
+           "- Dua GPU T4 dipakai sekaligus: satu proses training per GPU, sehingga 2 run berjalan paralel.\n"
+           "- Jalankan lewat **Save Version → Save & Run All (Commit)** agar tetap berjalan walau browser ditutup "
+           "(maks 12 jam). Run baru tidak dimulai setelah `TIME_BUDGET_H`.\n"
+           "- Hasil ada di tab **Output** (`hasil_kaggle_*.zip`). Untuk melanjutkan, tambahkan Output versi sebelumnya "
+           "sebagai Input; run yang sudah selesai otomatis dilewati.\n\n"
+           "Pengaturan wajib: **Accelerator = GPU T4 x2**, **Internet = On** (perlu verifikasi nomor HP). "
+           "Panduan lengkap: `TUTORIAL_KAGGLE.md`."),
+        code(K_FIND), code(K_PIP), code(K_SETUP), code(K_CONFIG.format(models=repr(models))), code(K_RUN), code(K_END),
+    ]
+    nb.metadata = {"kernelspec": {"name": "python3", "display_name": "Python 3", "language": "python"},
+                   "kaggle": {"accelerator": "nvidiaTeslaT4", "isInternetEnabled": True, "isGpuEnabled": True}}
+    (OUT / "kaggle").mkdir(exist_ok=True)
+    nbf.write(nb, OUT / "kaggle" / fname)
+
+
 if __name__ == "__main__":
     prep_nb()
     for args in NB:
         model_nb(*args)
     analysis_nb()
+    for fname, title, family, models, module, pip, est, desc in NB:
+        kaggle_nb("K" + fname, title, family, models, est)
     print("notebook dibuat di", OUT)
