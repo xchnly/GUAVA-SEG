@@ -83,14 +83,17 @@ def make_loader(ids, batch, train, seed):
     g.manual_seed(seed)
     return torch.utils.data.DataLoader(SemDataset(ids, train), batch_size=batch, shuffle=train, drop_last=train and len(ids) > batch,
                                        num_workers=C.n_workers(), pin_memory=True, worker_init_fn=C.worker_init, generator=g,
-                                       persistent_workers=False)
+                                       persistent_workers=C.n_workers() > 0)
 
 
 # ------------------------------------------------------------------ utilitas training (dipakai juga oleh model instance)
 def amp_dtype():
     if not torch.cuda.is_available():
         return None
-    return torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    # bf16 hanya di GPU yang mendukungnya secara native (Ampere+, compute capability >= 8: A100, L4, RTX 30/40/50).
+    # Di T4/V100 (sm_75/70) torch.cuda.is_bf16_supported() bisa bernilai True lewat EMULASI yang sangat lambat
+    # (~10-20x), jadi di sana pakai fp16 + GradScaler.
+    return torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
 
 
 def phys_batch(model_key, batch):
