@@ -1124,13 +1124,63 @@ def quick_summary(model_keys, smoke=False, metrics=("mIoU", "mIoU_fg", "mDice", 
 
 def get_train_fn(model_key):
     """Fungsi training untuk model_key (dipakai worker.py / notebook Kaggle)."""
+    return _model_module(model_key).make_train_fn(model_key)
+
+
+def _model_module(model_key):
     if model_key.startswith("yolo"):
         import models_yolo as M
     elif model_key in ("maskrcnn_r50", "mask2former_swint"):
         import models_instance as M
     else:
         import models_semantic as M
-    return M.make_train_fn(model_key)
+    return M
+
+
+def load_trained(model_key, path):
+    """Bangun ulang model dari bobot tersimpan -> Trained (predict + modul untuk profil)."""
+    return _model_module(model_key).load_trained(model_key, path)
+
+
+def profile_saved(model_keys=None, ds="gabungan", seed=None, fold=0, n_images=None):
+    """Ukur ulang efisiensi SEMUA model di GPU yang sama, memakai bobot weights/<model>/<ds>/s<seed>_f<fold>.*.
+
+    Per model: params, GFLOPs, latency forward (batch 1, median), dan latency end-to-end (median per gambar uji,
+    praproses + model + pascaproses). mIoU pada fold uji yang sama ikut dihitung untuk memastikan bobot termuat
+    dengan benar (harus sama/mendekati nilai di JSON hasil). Mengembalikan DataFrame satu baris per model.
+    """
+    import pandas as pd
+    seed = SEEDS[0] if seed is None else seed
+    model_keys = model_keys or list(FAMILY)
+    ids = get_ids(ds, seed, fold, "test")
+    if n_images:
+        ids = ids[:n_images]
+    rows = []
+    for mk in model_keys:
+        w = [p for p in (ROOT / "weights" / mk / ds).glob(f"s{seed}_f{fold}.*") if p.suffix in (".pt", ".pth")]
+        if not w:
+            print(f"   lewati {mk}: bobot weights/{mk}/{ds}/s{seed}_f{fold}.* tidak ada")
+            continue
+        print(f"{now()}  {mk} ...", flush=True)
+        tr = None
+        try:
+            tr = load_trained(mk, w[0])
+            eff = profile_model(tr.profile_module, tr.profile_forward)
+            cms, _, lat_e2e = predict_all(tr.predict, ids, SEG_TYPE[mk])
+            m = sem_metrics(sum(cms.values()))
+            ref = result_path(mk, ds, seed, fold)
+            ref_miou = json.load(open(ref))["metrics"][ds]["mIoU"] if ref.exists() else float("nan")
+            rows.append(dict(model=mk, family=FAMILY[mk], gpu=gpu_info()["gpu"], n_images=len(ids),
+                             **{k: v for k, v in eff.items() if not isinstance(v, str)},
+                             latency_e2e_ms=lat_e2e, mIoU_cek=m["mIoU"], mIoU_json=ref_miou))
+            print(f"   fwd {eff['latency_fwd_ms']:.1f} ms | e2e {lat_e2e:.1f} ms | mIoU {m['mIoU']:.4f} "
+                  f"(JSON {ref_miou:.4f})", flush=True)
+        except Exception as e:  # satu model gagal tidak menghentikan yang lain
+            print(f"   GAGAL {mk}: {type(e).__name__}: {e}", flush=True)
+        finally:
+            del tr
+            _free_memory()
+    return pd.DataFrame(rows)
 
 
 _RES_RE = re.compile(r"((?:results|weights)/[^/]+/[^/]+/s\d+_f\d+\.(?:json|pt|pth))$")

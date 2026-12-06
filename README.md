@@ -15,7 +15,7 @@ semua model memakai **data, split, ukuran input 640, jumlah epoch, batch efektif
 | Transformer | `08_segnext.ipynb` | SegNeXt MSCAN-T (`segnext_t`) | semantic |
 | Transformer | `09_mask2former.ipynb` | Mask2Former Swin-T (`mask2former_swint`) | instance |
 
-Ditambah `00_persiapan_data.ipynb` (sekali di awal) dan `10_analisis_hasil.ipynb` (di akhir).
+Ditambah `00_persiapan_data.ipynb` (sekali di awal), `11_profil_latency.ipynb` (ukur ulang latency semua model di satu GPU, setelah training) dan `10_analisis_hasil.ipynb` (di akhir).
 
 > **Batas waktu:** URL gambar di kedua file ndjson kedaluwarsa **4 Desember 2026, 11:30 UTC**.
 > Jalankan `00_persiapan_data.ipynb` sebelum tanggal itu. Setelah itu gambar asli tersimpan di Drive
@@ -35,14 +35,16 @@ Checklist `Training_Plan_JambuIn.xlsx` bisa diunggah ke Google Sheets dan diperb
    - Bila Colab terputus, jalankan ulang sel 1 sampai 5. Run yang sudah selesai dilewati otomatis.
    - Beberapa sesi Colab boleh berjalan paralel. Run yang sedang dikerjakan dikunci dengan file `.lock`.
      Kerja juga bisa dibagi lewat `SEEDS` atau `DATASETS`.
-4. Jalankan `10_analisis_hasil.ipynb` kapan saja (tanpa GPU). Hasilnya: tabel, uji statistik, grafik, dan
-   `analysis/hasil_benchmark.xlsx`.
+4. Setelah training selesai, jalankan `11_profil_latency.ipynb` sekali (GPU, sekitar 20 menit) agar latency
+   semua model diukur di GPU yang sama (`analysis/latency_<GPU>.csv`).
+5. Jalankan `10_analisis_hasil.ipynb` kapan saja (tanpa GPU). Hasilnya: tabel, uji statistik, grafik (boxplot,
+   Pareto, IoU per kelas, heatmap lintas dataset, kurva training), dan `analysis/hasil_benchmark.xlsx`.
 
 Struktur di Drive setelah berjalan:
 
 ```
 JambuIn_Benchmark/
-  00_persiapan_data.ipynb ... 10_analisis_hasil.ipynb
+  00_persiapan_data.ipynb ... 11_profil_latency.ipynb
   code/            jambuin_common.py, models_yolo.py, models_semantic.py, models_instance.py, segnext.py, analysis.py
   data/            *.ndjson, meta.json, splits.json, jambuin_data.zip, original_images.zip, cek_duplikat.jpg
   results/<model>/<dataset>/s<seed>_f<fold>.json    <- 1 file per run (metrik semua target uji)

@@ -95,6 +95,22 @@ def _img_to_rcnn(img):
     return torch.from_numpy(np.ascontiguousarray(img[:, :, ::-1].transpose(2, 0, 1))).float() / 255.0
 
 
+def predictor_maskrcnn(model, dev):
+    @torch.no_grad()
+    def predict(img):
+        model.eval()
+        x = _img_to_rcnn(img).to(dev)
+        o = model([x])[0]
+        h, w = img.shape[:2]
+        inst = []
+        masks = (o["masks"][:, 0] > C.PROTOCOL["mask_thr"]).cpu().numpy().astype(np.uint8)
+        for c, s, m in zip(o["labels"].cpu().numpy(), o["scores"].cpu().numpy(), masks):
+            if c >= 1:
+                inst.append((int(c) - 1, float(s), m[:h, :w]))
+        return {"inst": inst}
+    return predict
+
+
 def train_maskrcnn(ctx):
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = build_maskrcnn(pretrained=os.environ.get("JAMBUIN_NO_PRETRAINED") != "1").to(dev)
@@ -110,18 +126,7 @@ def train_maskrcnn(ctx):
     dt = amp_dtype()
     scaler = torch.amp.GradScaler("cuda", enabled=dt == torch.float16)
 
-    @torch.no_grad()
-    def predict(img):
-        model.eval()
-        x = _img_to_rcnn(img).to(dev)
-        o = model([x])[0]
-        h, w = img.shape[:2]
-        inst = []
-        masks = (o["masks"][:, 0] > C.PROTOCOL["mask_thr"]).cpu().numpy().astype(np.uint8)
-        for c, s, m in zip(o["labels"].cpu().numpy(), o["scores"].cpu().numpy(), masks):
-            if c >= 1:
-                inst.append((int(c) - 1, float(s), m[:h, :w]))
-        return {"inst": inst}
+    predict = predictor_maskrcnn(model, dev)
 
     hist = dict(epoch=[], loss=[], val_epoch=[], val_mIoU=[])
     best = (-1, None)
@@ -290,6 +295,17 @@ def train_mask2former(ctx):
                      extra=dict(init=f"{M2F_CKPT} (COCO instance)", phys_batch=pb, accum=accum,
                                 recipe=dict(optimizer="AdamW", lr=1e-4, backbone_lr=1e-5, weight_decay=0.05,
                                             schedule="warmup + poly(0.9)", grad_clip=0.01)))
+
+
+def load_trained(model_key, path):
+    """Muat bobot tersimpan (weights/.../s10_f0.pth) untuk profil ulang latency."""
+    if model_key != "maskrcnn_r50":
+        raise NotImplementedError(f"load_trained belum mendukung {model_key}")
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = build_maskrcnn(pretrained=False)
+    model.load_state_dict(torch.load(path, map_location="cpu"))
+    model.to(dev).eval()
+    return C.Trained(predictor_maskrcnn(model, dev), model, profile_forward=MaskRCNNProfile(model))
 
 
 def make_train_fn(model_key):

@@ -128,6 +128,15 @@ def predictor_semantic(model, dev):
     return predict
 
 
+def load_trained(model_key, path):
+    """Muat bobot tersimpan (weights/.../s10_f0.pth) untuk profil ulang latency."""
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model, _ = build(model_key, pretrained=False)
+    model.load_state_dict(torch.load(path, map_location="cpu"))
+    model.to(dev).eval()
+    return C.Trained(predictor_semantic(model, dev), model)
+
+
 # ------------------------------------------------------------------ trainer
 def make_train_fn(model_key):
     def train(ctx):

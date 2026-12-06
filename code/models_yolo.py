@@ -33,6 +33,40 @@ def _write_yaml(ctx, name, train_ids, val_ids):
     return y
 
 
+def predictor_yolo(net, imgsz, dev):
+    def predict(img):
+        r = net.predict(img, imgsz=imgsz, conf=C.PROTOCOL["map_conf"], iou=0.7, max_det=C.PROTOCOL["max_det"],
+                        retina_masks=True, verbose=False, device=dev)[0]
+        h, w = img.shape[:2]
+        inst = []
+        if r.masks is not None and len(r.boxes):
+            masks = r.masks.data.cpu().numpy()
+            cls = r.boxes.cls.cpu().numpy().astype(int)
+            conf = r.boxes.conf.cpu().numpy()
+            for c, s, m in zip(cls, conf, masks):
+                if m.shape != (h, w):
+                    import cv2
+                    m = cv2.resize(m, (w, h), interpolation=cv2.INTER_NEAREST)
+                inst.append((int(c), float(s), (m > 0.5).astype(np.uint8)))
+        return {"inst": inst}
+    return predict
+
+
+def _frozen(net):
+    module = copy.deepcopy(net.model).float().eval()
+    for p in module.parameters():
+        p.requires_grad_(False)
+    return module
+
+
+def load_trained(model_key, path):
+    """Muat bobot tersimpan (weights/.../s10_f0.pt) untuk profil ulang latency."""
+    from ultralytics import YOLO
+    net = YOLO(str(path))
+    dev = 0 if _cuda() else "cpu"
+    return C.Trained(predictor_yolo(net, C.PROTOCOL["imgsz"], dev), _frozen(net))
+
+
 def make_train_fn(model_key):
     base = WEIGHTS[model_key]
 
@@ -54,21 +88,7 @@ def make_train_fn(model_key):
         hist = _read_history(save_dir / "results.csv")
         dev = 0 if _cuda() else "cpu"
 
-        def predict(img):
-            r = net.predict(img, imgsz=ctx.imgsz, conf=C.PROTOCOL["map_conf"], iou=0.7, max_det=C.PROTOCOL["max_det"],
-                            retina_masks=True, verbose=False, device=dev)[0]
-            h, w = img.shape[:2]
-            inst = []
-            if r.masks is not None and len(r.boxes):
-                masks = r.masks.data.cpu().numpy()
-                cls = r.boxes.cls.cpu().numpy().astype(int)
-                conf = r.boxes.conf.cpu().numpy()
-                for c, s, m in zip(cls, conf, masks):
-                    if m.shape != (h, w):
-                        import cv2
-                        m = cv2.resize(m, (w, h), interpolation=cv2.INTER_NEAREST)
-                    inst.append((int(c), float(s), (m > 0.5).astype(np.uint8)))
-            return {"inst": inst}
+        predict = predictor_yolo(net, ctx.imgsz, dev)
 
         def native_eval():
             """Metrik bawaan Ultralytics pada fold uji (pembanding log lama)."""
@@ -91,10 +111,7 @@ def make_train_fn(model_key):
             shutil.copy(ckpt, dst)
             return dst
 
-        module = copy.deepcopy(net.model).float().eval()
-        for p in module.parameters():
-            p.requires_grad_(False)
-        return C.Trained(predict, module, save=save, history=hist, native_eval=native_eval,
+        return C.Trained(predict, _frozen(net), save=save, history=hist, native_eval=native_eval,
                          extra=dict(weights_init=f"{base}.pt", ckpt=ckpt.name, yolo_aug=C.PROTOCOL["yolo_aug"],
                                     recipe="Ultralytics default (SGD/AdamW auto, lr0 default), nbs=64"))
 
