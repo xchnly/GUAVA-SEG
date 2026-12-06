@@ -1097,7 +1097,8 @@ def load_results(smoke=False):
     for p in sorted(results_dir(smoke).glob("*/*/*.json")):
         r = json.load(open(p))
         base = dict(model=r["model"], family=r["family"], seg_type=r["seg_type"], train_ds=r["train_ds"],
-                    seed=r["seed"], fold=r["fold"], train_time_s=r.get("train_time_s"),
+                    seed=r["seed"], fold=r["fold"], n_train=r.get("n_train"), n_val=r.get("n_val"),
+                    train_time_s=r.get("train_time_s"),
                     gpu=r.get("env", {}).get("gpu"))
         base.update({k: v for k, v in r.get("efficiency", {}).items() if not isinstance(v, str)})
         for k, v in (r.get("native") or {}).items():

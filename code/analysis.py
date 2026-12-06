@@ -142,8 +142,11 @@ def stat_tests(df, train_ds, metric="mIoU", reference=None):
     fr = friedmanchisquare(*[wide[c].values for c in wide.columns]) if wide.shape[1] >= 3 else None
     ranks = wide.rank(axis=1, ascending=False).mean().sort_values()
     ref = reference or wide.mean().idxmax()
-    n_tr = d.n_train.median() if "n_train" in d else 0.8
-    n_te = d.n_images.median() if "n_images" in d else 0.2
+    # rasio n_test/n_train untuk koreksi Nadeau-Bengio; fallback = proporsi split (uji ~20%, latih ~70%)
+    if "n_train" in d and d.n_train.notna().any() and "n_images" in d and d.n_images.notna().any():
+        n_tr, n_te = d.n_train.median(), d.n_images.median()
+    else:
+        n_tr, n_te = 0.7, 0.2
     rows = []
     for mk in wide.columns:
         if mk == ref:
