@@ -36,6 +36,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
+
+# OpenCV memakai thread sendiri; dikombinasikan dengan worker DataLoader (fork) bisa membuat proses macet (deadlock).
+cv2.setNumThreads(0)
+cv2.ocl.setUseOpenCL(False)
 import numpy as np
 
 # --------------------------------------------------------------------------
@@ -184,6 +188,12 @@ def n_workers():
     if PROTOCOL.get("workers"):
         return int(PROTOCOL["workers"])
     return max(2, min(8, (os.cpu_count() or 2) - 1))
+
+
+def loader_timeout():
+    """Detik maksimal menunggu satu batch dari worker DataLoader. Bila worker macet, training berhenti dengan
+    error (run ditandai .error.txt, run berikutnya tetap jalan) alih-alih menggantung selamanya."""
+    return 600 if n_workers() > 0 else 0
 
 
 def now():
@@ -681,6 +691,7 @@ def to_tensor_norm(img_bgr):
 
 def worker_init(worker_id):
     import torch
+    cv2.setNumThreads(0)
     s = torch.initial_seed() % 2 ** 32
     np.random.seed(s)
     random.seed(s)

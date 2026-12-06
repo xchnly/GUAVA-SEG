@@ -56,7 +56,7 @@ def make_loader(ids, batch, seed):
     g.manual_seed(seed)
     return torch.utils.data.DataLoader(InstDataset(ids, True), batch_size=batch, shuffle=True, drop_last=len(ids) > batch,
                                        num_workers=C.n_workers(), collate_fn=collate, worker_init_fn=C.worker_init, generator=g,
-                                       persistent_workers=C.n_workers() > 0)
+                                       persistent_workers=C.n_workers() > 0, timeout=C.loader_timeout())
 
 
 def masks_to_boxes(masks):
