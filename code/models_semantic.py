@@ -82,8 +82,7 @@ def make_loader(ids, batch, train, seed):
     g = torch.Generator()
     g.manual_seed(seed)
     return torch.utils.data.DataLoader(SemDataset(ids, train), batch_size=batch, shuffle=train, drop_last=train and len(ids) > batch,
-                                       num_workers=C.n_workers(), pin_memory=True, worker_init_fn=C.worker_init, generator=g,
-                                       persistent_workers=C.n_workers() > 0, timeout=C.loader_timeout())
+                                       pin_memory=True, generator=g, **C.loader_kwargs())
 
 
 # ------------------------------------------------------------------ utilitas training (dipakai juga oleh model instance)

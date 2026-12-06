@@ -190,10 +190,21 @@ def n_workers():
     return max(2, min(8, (os.cpu_count() or 2) - 1))
 
 
-def loader_timeout():
-    """Detik maksimal menunggu satu batch dari worker DataLoader. Bila worker macet, training berhenti dengan
-    error (run ditandai .error.txt, run berikutnya tetap jalan) alih-alih menggantung selamanya."""
-    return 600 if n_workers() > 0 else 0
+def loader_kwargs():
+    """Argumen DataLoader bersama (model non-YOLO).
+    Worker dibuat dengan 'forkserver' (bukan 'fork'): fork menyalin proses yang punya thread lain (HuggingFace,
+    OpenCV, sinkronisasi Drive) sehingga worker bisa macet selamanya. timeout: bila tetap tidak ada batch selama
+    10 menit, run berhenti dengan error (ditandai .error.txt) dan run berikutnya tetap jalan."""
+    import functools
+    import multiprocessing as mp
+    nw = n_workers()
+    state = dict(root=str(ROOT) if ROOT else None, local=str(LOCAL) if LOCAL else None, protocol=dict(PROTOCOL))
+    kw = dict(num_workers=nw, worker_init_fn=functools.partial(worker_init, state=state))
+    if nw > 0:
+        kw.update(persistent_workers=True, timeout=600)
+        if "forkserver" in mp.get_all_start_methods():
+            kw["multiprocessing_context"] = mp.get_context("forkserver")
+    return kw
 
 
 def now():
@@ -689,9 +700,16 @@ def to_tensor_norm(img_bgr):
     return torch.from_numpy(np.ascontiguousarray(x.transpose(2, 0, 1)))
 
 
-def worker_init(worker_id):
+def worker_init(worker_id, state=None):
+    """Dijalankan di setiap worker DataLoader. Worker forkserver memulai modul dari nol, jadi path dan protokol
+    disalin dari proses utama lewat `state`."""
+    global ROOT, LOCAL
     import torch
     cv2.setNumThreads(0)
+    if state:
+        ROOT = Path(state["root"]) if state.get("root") else ROOT
+        LOCAL = Path(state["local"]) if state.get("local") else LOCAL
+        PROTOCOL.update(state.get("protocol") or {})
     s = torch.initial_seed() % 2 ** 32
     np.random.seed(s)
     random.seed(s)
